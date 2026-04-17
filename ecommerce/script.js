@@ -14,6 +14,8 @@ let stream = null;
 let msgCounter = 0;
 let cart = []; // Real cart storage
 let userProfile = null; // User sign-in state
+let currentCaseId = null; // Track active escalated case
+let pollInterval = null;
 
 
 // DOM Elements
@@ -212,6 +214,14 @@ sendBtn.onclick = async () => {
     const text = textInput.value.trim();
     if (!text && !window.lastAudioBlob && !isCameraActive && !window.lastImageBlob) return;
 
+    if (currentCaseId) {
+        // We are in live chat mode
+        if (!text) return;
+        await sendLiveChatMessage(text);
+        textInput.value = "";
+        return;
+    }
+
     sendBtn.disabled = true;
     sendBtn.innerText = "⏳";
 
@@ -255,9 +265,16 @@ sendBtn.onclick = async () => {
         });
 
         const data = await response.json();
+        console.log("Aether Core Prediction:", data);
 
         updateAnalytics(data);
         updateChat(aiMsgId, synthesizeResponse(data.intent, data.confidence, data.action));
+
+        if (data.case_id && (data.intent === "Escalation" || data.intent === "Complaint")) {
+            currentCaseId = data.case_id;
+            appendChat("ai", "🎫 Specialist Link Established. You are now in Priority Chat Mode.");
+            startLiveChatPolling();
+        }
 
     } catch (err) {
         console.error("Link Failure", err);
@@ -267,6 +284,53 @@ sendBtn.onclick = async () => {
         sendBtn.innerText = "Send";
     }
 };
+
+async function sendLiveChatMessage(text) {
+    const formData = new FormData();
+    formData.append("sender", "customer");
+    formData.append("text", text);
+
+    appendChat("user", text);
+
+    try {
+        await fetch(`http://localhost:8000/chat/${currentCaseId}`, {
+            method: 'POST',
+            body: formData
+        });
+    } catch (err) {
+        console.error("Failed to send message", err);
+    }
+}
+
+function startLiveChatPolling() {
+    console.log("Starting Live Chat Polling for Case:", currentCaseId);
+    lastRenderedMsgCount = 0; // Reset count for the new case
+    if (pollInterval) clearInterval(pollInterval);
+    pollInterval = setInterval(async () => {
+        try {
+            const resp = await fetch(`http://localhost:8000/chat/${currentCaseId}`);
+            const data = await resp.json();
+            renderChatHistory(data.messages);
+        } catch (err) {
+            console.error("Polling error", err);
+        }
+    }, 2000);
+}
+
+let lastRenderedMsgCount = 0;
+
+function renderChatHistory(messages) {
+    // Only append new messages from 'agent'
+    if (messages.length <= lastRenderedMsgCount) return;
+
+    const newMessages = messages.slice(lastRenderedMsgCount);
+    newMessages.forEach(m => {
+        if (m.sender === 'agent') {
+            appendChat("ai", m.text);
+        }
+    });
+    lastRenderedMsgCount = messages.length;
+}
 
 function appendChat(role, msg) {
     const div = document.createElement('div');

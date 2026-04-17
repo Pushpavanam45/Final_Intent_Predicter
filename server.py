@@ -31,7 +31,7 @@ vision_engine = VisionEmotionModel()
 print("✅ Models synchronized and ready.")
 
 # Database Simulation Paths
-DB_PATH = "d:/Human intent Prediction/db"
+DB_PATH = "data"
 for folder in ["neutral", "priority", "general"]:
     os.makedirs(os.path.join(DB_PATH, folder), exist_ok=True)
 
@@ -48,11 +48,15 @@ def save_to_db(data):
         folder = "general"
     
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    file_path = os.path.join(DB_PATH, folder, f"case_{timestamp}.json")
+    case_id = f"case_{timestamp}"
+    data["case_id"] = case_id
+    data["messages"] = []  # Initialize empty chat history
+    
+    file_path = os.path.join(DB_PATH, folder, f"{case_id}.json")
     
     with open(file_path, "w") as f:
         json.dump(data, f)
-    return file_path
+    return case_id
 
 @app.post("/predict")
 async def predict_intent(
@@ -111,7 +115,8 @@ async def predict_intent(
         }
         
         # Save for dashboard
-        save_to_db(result)
+        case_id = save_to_db(result)
+        result["case_id"] = case_id
         
         return result
 
@@ -141,6 +146,40 @@ async def get_cases(category: str):
         with open(os.path.join(path, filename), "r") as f:
             cases.append(json.load(f))
     return cases
+
+
+@app.get("/chat/{case_id}")
+async def get_chat_messages(case_id: str):
+    """Retrieves messages for a specific case."""
+    for folder in ["priority", "neutral", "general"]:
+        path = os.path.join(DB_PATH, folder, f"{case_id}.json")
+        if os.path.exists(path):
+            with open(path, "r") as f:
+                data = json.load(f)
+                return {"messages": data.get("messages", [])}
+    raise HTTPException(status_code=404, detail="Case not found")
+
+@app.post("/chat/{case_id}")
+async def send_chat_message(case_id: str, sender: str = Form(...), text: str = Form(...)):
+    """Appends a message to a case."""
+    for folder in ["priority", "neutral", "general"]:
+        path = os.path.join(DB_PATH, folder, f"{case_id}.json")
+        if os.path.exists(path):
+            with open(path, "r") as f:
+                data = json.load(f)
+            
+            new_msg = {
+                "sender": sender,
+                "text": text,
+                "timestamp": datetime.now().isoformat()
+            }
+            data.setdefault("messages", []).append(new_msg)
+            
+            with open(path, "w") as f:
+                json.dump(data, f)
+            return {"status": "success", "message": new_msg}
+            
+    raise HTTPException(status_code=404, detail="Case not found")
 
 
 if __name__ == "__main__":

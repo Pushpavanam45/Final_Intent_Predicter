@@ -136,6 +136,103 @@
             font-size: 0.7rem;
             font-weight: 800;
         }
+
+        /* Chat Modal Styles */
+        .chat-modal {
+            position: fixed;
+            bottom: 2rem;
+            right: 2rem;
+            width: 400px;
+            height: 500px;
+            background: #fff;
+            border-radius: 20px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.2);
+            display: flex;
+            flex-direction: column;
+            z-index: 1000;
+            overflow: hidden;
+            border: 1px solid #eee;
+        }
+
+        .chat-header {
+            padding: 1.5rem;
+            background: var(--primary);
+            color: white;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .chat-messages {
+            flex: 1;
+            padding: 1.5rem;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            background: #f1f5f9;
+        }
+
+        .msg {
+            padding: 10px 15px;
+            border-radius: 12px;
+            max-width: 80%;
+            font-size: 0.9rem;
+        }
+
+        .msg.customer {
+            background: #fff;
+            align-self: flex-start;
+            border-bottom-left-radius: 2px;
+        }
+
+        .msg.agent {
+            background: var(--primary);
+            color: white;
+            align-self: flex-end;
+            border-bottom-right-radius: 2px;
+        }
+
+        .chat-input-area {
+            padding: 1rem;
+            display: flex;
+            gap: 10px;
+            border-top: 1px solid #eee;
+        }
+
+        .chat-input-area input {
+            flex: 1;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            outline: none;
+        }
+
+        .chat-input-area button {
+            padding: 10px 20px;
+            background: var(--primary);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 700;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        .open-chat-btn {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 5px 12px;
+            border-radius: 6px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            cursor: pointer;
+            margin-top: 10px;
+        }
     </style>
 </head>
 
@@ -177,8 +274,25 @@
         </div>
     </div>
 
+    <!-- Agent Chat Modal -->
+    <div id="agent-chat-modal" class="chat-modal hidden">
+        <div class="chat-header">
+            <div id="chat-title">Live Chat</div>
+            <div id="chat-status" style="font-size:0.75rem; opacity:0.8;">● Connecting...</div>
+            <button onclick="closeChat()"
+                style="background:none; border:none; color:white; font-size:1.2rem; cursor:pointer;">✕</button>
+        </div>
+        <div id="chat-messages" class="chat-messages"></div>
+        <div class="chat-input-area">
+            <input type="text" id="agent-reply-input" placeholder="Type a response...">
+            <button onclick="sendReply()">Send</button>
+        </div>
+    </div>
+
     <script>
         const API = "http://localhost:8000/dashboard";
+        let activeCaseId = null;
+        let chatPollInterval = null;
 
         async function loadDashboard() {
             // Load Stats
@@ -191,15 +305,15 @@
             // Load Priority Cases
             const priResp = await fetch(`${API}/cases/priority`);
             const priCases = await priResp.json();
-            renderCases('priority-list', priCases, 'intent-priority');
+            renderCases('priority-list', priCases, 'intent-priority', true);
 
             // Load Neutral Cases
             const neuResp = await fetch(`${API}/cases/neutral`);
             const neuCases = await neuResp.json();
-            renderCases('neutral-list', neuCases, 'intent-neutral');
+            renderCases('neutral-list', neuCases, 'intent-neutral', true);
         }
 
-        function renderCases(targetId, cases, intentClass) {
+        function renderCases(targetId, cases, intentClass, showChatBtn) {
             const container = document.getElementById(targetId);
             if (cases.length === 0) {
                 container.innerHTML = '<p style="color:#999">No cases in this queue.</p>';
@@ -209,17 +323,88 @@
             cases.reverse().forEach(c => {
                 const div = document.createElement('div');
                 div.className = 'case-card';
+                const displayText = c.text_input.length > 200 ? c.text_input.substring(0, 200) + "..." : c.text_input;
+                const canChat = c.intent === "Escalation" || c.intent === "Complaint";
+
                 div.innerHTML = `
-                    <div class="case-meta">
-                        <span>${new Date(c.timestamp).toLocaleString()}</span>
-                        <span>Confidence: ${(c.confidence * 100).toFixed(1)}%</span>
-                    </div>
-                    <div class="case-text">"${c.text_input}"</div>
-                    <div class="case-intent ${intentClass}">${c.intent}</div>
-                    <div style="font-size:0.75rem; color:#666; margin-top:5px;">Suggested: ${c.action}</div>
-                `;
+    <div class="case-meta">
+        <span>${new Date(c.timestamp).toLocaleString()}</span>
+        <span>Confidence: ${(c.confidence * 100).toFixed(1)}%</span>
+    </div>
+    <div class="case-text" title="${c.text_input.replace(/"/g, '&quot;')}">"${displayText}"</div>
+    <div class="case-intent ${intentClass}">${c.intent}</div>
+    <div style="font-size:0.75rem; color:#666; margin-top:5px;">Suggested: ${c.action}</div>
+    ${canChat ? `<button class="open-chat-btn" onclick="openChat('${c.case_id}')">Open Live Chat</button>` : ''}
+    `;
                 container.appendChild(div);
             });
+        }
+
+        async function openChat(caseId) {
+            console.log("Opening Agent Chat for Case:", caseId);
+            activeCaseId = caseId;
+            document.getElementById('agent-chat-modal').classList.remove('hidden');
+            document.getElementById('chat-title').innerText = `Chat: ${caseId}`;
+            document.getElementById('chat-status').innerText = "● Live Polling";
+
+            // Start polling
+            if (chatPollInterval) clearInterval(chatPollInterval);
+            chatPollInterval = setInterval(pollMessages, 2000);
+            pollMessages();
+        }
+
+        function closeChat() {
+            activeCaseId = null;
+            document.getElementById('agent-chat-modal').classList.add('hidden');
+            if (chatPollInterval) clearInterval(chatPollInterval);
+        }
+
+        async function pollMessages() {
+            if (!activeCaseId) return;
+            try {
+                const resp = await fetch(`http://localhost:8000/chat/${activeCaseId}`);
+                const data = await resp.json();
+                renderMessages(data.messages);
+            } catch (err) {
+                console.error("Chat poll fail", err);
+            }
+        }
+
+        function renderMessages(messages) {
+            const container = document.getElementById('chat-messages');
+            container.innerHTML = '';
+            messages.forEach(m => {
+                const div = document.createElement('div');
+                div.className = `msg ${m.sender}`;
+                div.innerText = m.text;
+                container.appendChild(div);
+            });
+            container.scrollTop = container.scrollHeight;
+        }
+
+        async function sendReply() {
+            const input = document.getElementById('agent-reply-input');
+            const text = input.value.trim();
+            if (!text || !activeCaseId) return;
+
+            const formData = new FormData();
+            formData.append('sender', 'agent');
+            formData.append('text', text);
+
+            try {
+                console.log("Sending Agent Reply to Case:", activeCaseId, "Text:", text);
+                const resp = await fetch(`http://localhost:8000/chat/${activeCaseId}`, {
+                    method: 'POST',
+                    body: formData
+                });
+                const result = await resp.json();
+                console.log("Reply Send Status:", result);
+                input.value = '';
+                pollMessages(); // Immediate refresh
+            } catch (err) {
+                console.error("Send reply fail", err);
+                alert("Failed to send message. Is server.py running?");
+            }
         }
 
         loadDashboard();
